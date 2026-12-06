@@ -32,7 +32,7 @@ jobs:
           git clone --depth 1 --recursive --branch "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" upstream_src \
             || git clone --depth 1 --recursive "$UPSTREAM_REPO" upstream_src
 
-      - name: Install ARM64 cross-compilation and build tools
+      - name: Install ARM64 cross-compilation, Qt and build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -43,15 +43,26 @@ jobs:
             pkg-config \
             gcc-aarch64-linux-gnu \
             g++-aarch64-linux-gnu \
-            libgl1-mesa-dev
+            libgl1-mesa-dev \
+            qt6-base-dev \
+            qt6-tools-dev \
+            qt6-tools-dev-tools \
+            qt6-l10n-tools
 
       - name: Compile ARMSX2 for ARM64 (Cortex-A35)
         run: |
           AARCH64_FLAGS="-march=armv8-a+crc+crypto -mtune=cortex-a35 -O3 -DNDEBUG -ffast-math"
-          CMAKE_FILE=$(find upstream_src -maxdepth 4 -name "CMakeLists.txt" | head -n 1)
 
-          if [ -n "$CMAKE_FILE" ]; then
-            SRC_DIR=$(dirname "$CMAKE_FILE")
+          # Localiza o CMakeLists.txt raiz que declara project()
+          SRC_DIR=""
+          while IFS= read -r file; do
+            if grep -qE "^\s*(project|cmake_minimum_required)\s*\(" "$file"; then
+              SRC_DIR=$(dirname "$file")
+              break
+            fi
+          done < <(find upstream_src -maxdepth 5 -name "CMakeLists.txt" | sort)
+
+          if [ -n "$SRC_DIR" ]; then
             mkdir -p build-arm64
             cmake -S "$SRC_DIR" -B build-arm64 -G Ninja \
               -DCMAKE_SYSTEM_NAME=Linux \
@@ -64,9 +75,9 @@ jobs:
               -DBUILD_SHARED_LIBS=ON
             ninja -C build-arm64 -j$(nproc)
           else
-            MAKEFILE_PATH=$(find upstream_src -maxdepth 4 -name "Makefile" | head -n 1)
+            MAKEFILE_PATH=$(find upstream_src -maxdepth 5 -name "Makefile" | head -n 1)
             if [ -z "$MAKEFILE_PATH" ]; then
-              echo "Erro: nenhum CMakeLists.txt ou Makefile encontrado em upstream_src."
+              echo "Erro: nenhum CMakeLists.txt principal ou Makefile encontrado em upstream_src."
               exit 1
             fi
             MAKE_DIR=$(dirname "$MAKEFILE_PATH")
