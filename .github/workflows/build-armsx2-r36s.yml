@@ -2,18 +2,35 @@ name: Build ARMSX2 Libretro (ARM64 / RK3326)
 
 on:
   workflow_dispatch:
+    inputs:
+      repo_url:
+        description: 'URL do repositório Git do ARMSX2'
+        required: true
+        default: 'https://github.com/ARMSX2/ARMSX2.git'
+      repo_branch:
+        description: 'Branch, tag ou commit para compilar'
+        required: true
+        default: 'main'
   push:
     branches: [ main, master ]
+
+env:
+  UPSTREAM_REPO: ${{ github.event.inputs.repo_url || 'https://github.com/ARMSX2/ARMSX2.git' }}
+  UPSTREAM_BRANCH: ${{ github.event.inputs.repo_branch || 'main' }}
 
 jobs:
   build-aarch64:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Checkout repository
+      - name: Checkout current repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Clone ARMSX2 repository
+        run: |
+          rm -rf upstream_src
+          git clone --depth 1 --recursive --branch "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" upstream_src \
+            || git clone --depth 1 --recursive "$UPSTREAM_REPO" upstream_src
 
       - name: Install ARM64 cross-compilation and build tools
         run: |
@@ -28,27 +45,48 @@ jobs:
             g++-aarch64-linux-gnu \
             libgl1-mesa-dev
 
-      - name: Configure and compile ARMSX2 for ARM64 (Cortex-A35)
+      - name: Compile ARMSX2 for ARM64 (Cortex-A35)
         run: |
           AARCH64_FLAGS="-march=armv8-a+crc+crypto -mtune=cortex-a35 -O3 -DNDEBUG -ffast-math"
-          mkdir -p build-arm64
-          cmake -S . -B build-arm64 -G Ninja \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-            -DCMAKE_C_FLAGS="$AARCH64_FLAGS" \
-            -DCMAKE_CXX_FLAGS="$AARCH64_FLAGS" \
-            -DBUILD_SHARED_LIBS=ON
-          ninja -C build-arm64 -j$(nproc)
+          CMAKE_FILE=$(find upstream_src -maxdepth 4 -name "CMakeLists.txt" | head -n 1)
+
+          if [ -n "$CMAKE_FILE" ]; then
+            SRC_DIR=$(dirname "$CMAKE_FILE")
+            mkdir -p build-arm64
+            cmake -S "$SRC_DIR" -B build-arm64 -G Ninja \
+              -DCMAKE_SYSTEM_NAME=Linux \
+              -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+              -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+              -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+              -DCMAKE_C_FLAGS="$AARCH64_FLAGS" \
+              -DCMAKE_CXX_FLAGS="$AARCH64_FLAGS" \
+              -DLIBRETRO=ON \
+              -DBUILD_SHARED_LIBS=ON
+            ninja -C build-arm64 -j$(nproc)
+          else
+            MAKEFILE_PATH=$(find upstream_src -maxdepth 4 -name "Makefile" | head -n 1)
+            if [ -z "$MAKEFILE_PATH" ]; then
+              echo "Erro: nenhum CMakeLists.txt ou Makefile encontrado em upstream_src."
+              exit 1
+            fi
+            MAKE_DIR=$(dirname "$MAKEFILE_PATH")
+            make -C "$MAKE_DIR" \
+              CC=aarch64-linux-gnu-gcc \
+              CXX=aarch64-linux-gnu-g++ \
+              CFLAGS="$AARCH64_FLAGS" \
+              CXXFLAGS="$AARCH64_FLAGS" \
+              -j$(nproc)
+          fi
 
       - name: Locate and collect armsx2_libretro.so
         run: |
           mkdir -p artifact_out
-          SO_PATH=$(find build-arm64 -name "*armsx2*libretro*.so" -o -name "armsx2_libretro.so" | head -n 1)
+          SO_PATH=$(find build-arm64 upstream_src -iname "*armsx2*.so" -o -iname "*libretro*.so" 2>/dev/null | head -n 1)
+          if [ -z "$SO_PATH" ]; then
+            SO_PATH=$(find build-arm64 upstream_src -name "*.so" 2>/dev/null | head -n 1)
+          fi
           if [ -z "$SO_PATH" ]; then
             echo "Erro: arquivo .so nao encontrado apos a compilacao."
-            find build-arm64 -name "*.so"
             exit 1
           fi
           cp "$SO_PATH" artifact_out/armsx2_libretro.so
