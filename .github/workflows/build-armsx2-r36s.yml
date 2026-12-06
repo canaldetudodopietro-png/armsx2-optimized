@@ -1,0 +1,63 @@
+name: Build ARMSX2 Libretro (ARM64 / RK3326)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-aarch64:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install ARM64 cross-compilation and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            git \
+            pkg-config \
+            gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu \
+            libgl1-mesa-dev
+
+      - name: Configure and compile ARMSX2 for ARM64 (Cortex-A35)
+        run: |
+          AARCH64_FLAGS="-march=armv8-a+crc+crypto -mtune=cortex-a35 -O3 -DNDEBUG -ffast-math"
+          mkdir -p build-arm64
+          cmake -S . -B build-arm64 -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+            -DCMAKE_C_FLAGS="$AARCH64_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$AARCH64_FLAGS" \
+            -DBUILD_SHARED_LIBS=ON
+          ninja -C build-arm64 -j$(nproc)
+
+      - name: Locate and collect armsx2_libretro.so
+        run: |
+          mkdir -p artifact_out
+          SO_PATH=$(find build-arm64 -name "*armsx2*libretro*.so" -o -name "armsx2_libretro.so" | head -n 1)
+          if [ -z "$SO_PATH" ]; then
+            echo "Erro: arquivo .so nao encontrado apos a compilacao."
+            find build-arm64 -name "*.so"
+            exit 1
+          fi
+          cp "$SO_PATH" artifact_out/armsx2_libretro.so
+          aarch64-linux-gnu-strip --strip-unneeded artifact_out/armsx2_libretro.so
+          ls -lh artifact_out/armsx2_libretro.so
+
+      - name: Upload .so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: armsx2-libretro-r36s-arm64
+          path: artifact_out/armsx2_libretro.so
+          retention-days: 14
